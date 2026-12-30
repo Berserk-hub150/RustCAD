@@ -1388,6 +1388,62 @@ mod tests {
         assert_eq!(export_stl(&d).unwrap().matches("facet normal").count(), 12)
     }
     #[test]
+    fn stl_unit_box_has_closed_outward_faces() {
+        fn triple(line: &str, prefix: &str) -> [f64; 3] {
+            let mut values = line.strip_prefix(prefix).unwrap().split_whitespace();
+            let xyz = std::array::from_fn(|_| values.next().unwrap().parse().unwrap());
+            assert!(values.next().is_none());
+            xyz
+        }
+
+        let mut d = Drawing::default();
+        d.add(
+            0,
+            Shape::Box3D {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+        )
+        .unwrap();
+        let stl = export_stl(&d).unwrap();
+        let mut lines = stl.lines().map(str::trim);
+        assert!(lines.next().unwrap().starts_with("solid "));
+        let mut edges = Vec::new();
+        let mut six_volume = 0.;
+        for _ in 0..12 {
+            let normal = triple(lines.next().unwrap(), "facet normal ");
+            assert_eq!(lines.next(), Some("outer loop"));
+            let [a, b, c] = std::array::from_fn(|_| triple(lines.next().unwrap(), "vertex "));
+            assert_eq!(lines.next(), Some("endloop"));
+            assert_eq!(lines.next(), Some("endfacet"));
+
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                assert!(p.iter().all(|&x| x == 0. || x == 1.));
+                assert!(!edges.contains(&(p, q)), "repeated directed edge");
+                edges.push((p, q));
+            }
+
+            // Project onto the face plane in cyclic order to check winding.
+            let i = (0..3)
+                .find(|&i| a[i] == b[i] && a[i] == c[i])
+                .expect("triangle must lie on a cube face");
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let cross = (b[j] - a[j]) * (c[k] - a[k]) - (b[k] - a[k]) * (c[j] - a[j]);
+            assert_eq!(
+                cross,
+                2. * a[i] - 1.,
+                "expected outward winding and area 1/2"
+            );
+            assert_eq!([normal[i], normal[j], normal[k]], [cross, 0., 0.]);
+            // The signed tetrahedron volume is dot(a, cross(b - a, c - a)) / 6.
+            six_volume += a[i] * cross;
+        }
+        assert!(lines.next().unwrap().starts_with("endsolid "));
+        assert!(lines.next().is_none());
+        assert!(edges.iter().all(|&(p, q)| edges.contains(&(q, p))));
+        assert_eq!(six_volume, 6.);
+    }
+    #[test]
     fn reject_bad_project() {
         assert!(load_project(
             "RUSTCAD\t1\tmm\nLAYER\t0\t1\t0\t255\t255\t255\nENTITY\t1\t0\tCIRCLE\tNaN\t0\t4"
